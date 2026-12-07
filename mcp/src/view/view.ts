@@ -209,6 +209,72 @@ function relayQR(value: string) {
     `<g transform="translate(${mx} ${my}) scale(${m / 7})">${markSvg('#1631E0', '#8FA0FF')}</g></svg>`;
 }
 
+// ── transfer list ────────────────────────────────────────────────────────────
+// Rows are updated in place. Rebuilding them on every progress tick would replace a button
+// between the press and the release of a click, so Cancel / Save would often not respond.
+interface Row { root: HTMLElement; icon: HTMLElement; name: HTMLElement; size: HTMLElement; fill: HTMLElement; label: HTMLElement; actions: HTMLElement; actionKey: string }
+const rows = new Map<string, Row>();
+
+function actionKeyOf(it: Item) {
+  if (it.direction === 'receive' && it.status === 'completed' && it.blob) return `done:${canAddToChat(it) && !added.has(it.id) ? 'chat' : ''}`;
+  if (!isTerminal(it.status) && it.status !== 'waiting') return 'cancel';
+  return '';
+}
+
+function renderItems() {
+  const list = $('#items');
+  const live = new Set(room.items.map((it) => `${it.direction}:${it.id}`));
+  for (const [k, r] of rows) if (!live.has(k)) { r.root.remove(); rows.delete(k); }
+
+  for (const it of room.items) {
+    const key = `${it.direction}:${it.id}`;
+    let r = rows.get(key);
+    if (!r) {
+      const root = el('div', 'item');
+      const icon = el('span', 'dir', it.direction === 'send' ? '↑' : '↓');
+      icon.setAttribute('aria-label', it.direction === 'send' ? 'Sending' : 'Receiving');
+      const main = el('div', 'main');
+      const top = el('div', 'top');
+      const name = el('span', 'name', it.name), size = el('span', 'size', fmtBytes(it.size));
+      top.append(name, size);
+      const bar = el('div', 'bar'), fill = el('i');
+      bar.append(fill);
+      const label = el('div', 'label');
+      main.append(top, bar, label);
+      const actions = el('div', 'actions');
+      root.append(icon, main, actions);
+      r = { root, icon, name, size, fill, label, actions, actionKey: '' };
+      rows.set(key, r);
+    }
+    list.append(r.root); // keeps the order of room.items (moving a node doesn't recreate it)
+    r.root.className = `item ${it.status}`;
+    r.name.textContent = it.name;
+    r.size.textContent = fmtBytes(it.size);
+    r.fill.style.width = `${it.size ? Math.min(100, (it.bytes / it.size) * 100) : 0}%`;
+    r.label.textContent = itemLabel(it);
+
+    const ak = actionKeyOf(it);
+    if (ak !== r.actionKey) {
+      r.actionKey = ak;
+      r.actions.replaceChildren();
+      if (ak.startsWith('done')) {
+        const s = el('button', 'btn btn-line', 'Save');
+        s.onclick = () => save(it);
+        r.actions.append(s);
+        if (ak === 'done:chat') {
+          const c = el('button', 'btn btn-signal', 'Add to chat');
+          c.onclick = () => addToChat(it);
+          r.actions.append(c);
+        }
+      } else if (ak === 'cancel') {
+        const x = el('button', 'btn btn-ghost', 'Cancel');
+        x.onclick = () => room.cancel(it.id);
+        r.actions.append(x);
+      }
+    }
+  }
+}
+
 // ── render ───────────────────────────────────────────────────────────────────
 const slow = () => room.state === 'connecting' && room.joinedAt > 0 && Date.now() - room.joinedAt > SLOW_MS;
 
@@ -286,39 +352,7 @@ function render() {
     $('#route').textContent = r === 'lan' ? 'Same network' : r === 'relay' ? 'Via relay, still encrypted' : 'Direct';
   }
 
-  const list = $('#items');
-  list.replaceChildren();
-  for (const it of room.items) {
-    const row = el('div', `item ${it.status}`);
-    const icon = el('span', 'dir', it.direction === 'send' ? '↑' : '↓');
-    icon.setAttribute('aria-label', it.direction === 'send' ? 'Sending' : 'Receiving');
-    const main = el('div', 'main');
-    const top = el('div', 'top');
-    top.append(el('span', 'name', it.name), el('span', 'size', fmtBytes(it.size)));
-    const bar = el('div', 'bar');
-    const fill = el('i');
-    fill.style.width = `${it.size ? Math.min(100, (it.bytes / it.size) * 100) : 0}%`;
-    bar.append(fill);
-    main.append(top, bar, el('div', 'label', itemLabel(it)));
-    row.append(icon, main);
-    const actions = el('div', 'actions');
-    if (it.direction === 'receive' && it.status === 'completed' && it.blob) {
-      const s = el('button', 'btn btn-line', 'Save');
-      s.onclick = () => save(it);
-      actions.append(s);
-      if (canAddToChat(it) && !added.has(it.id)) {
-        const c = el('button', 'btn btn-signal', 'Add to chat');
-        c.onclick = () => addToChat(it);
-        actions.append(c);
-      }
-    } else if (!isTerminal(it.status) && it.status !== 'waiting') {
-      const x = el('button', 'btn btn-ghost', 'Cancel');
-      x.onclick = () => room.cancel(it.id);
-      actions.append(x);
-    }
-    row.append(actions);
-    list.append(row);
-  }
+  renderItems();
   $('#empty').hidden = room.items.length > 0 || !room.connected;
   ($('#add') as HTMLButtonElement).disabled = down;
   $('#add').hidden = room.connected; // the card has its own Add files button then

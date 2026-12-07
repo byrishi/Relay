@@ -68,13 +68,24 @@ class Limiter {
   }
 }
 
-function hashPassword(pw: string) {
+// scrypt runs on the thread pool, so a burst of password checks never stalls everyone's signaling.
+const scryptAsync = (pw: string, salt: Buffer) =>
+  new Promise<Buffer>((resolve, reject) => crypto.scrypt(pw, salt, 32, (err, key) => (err ? reject(err) : resolve(key))));
+async function hashPassword(pw: string) {
   const salt = crypto.randomBytes(16);
-  return { salt, hash: crypto.scryptSync(pw, salt, 32) };
+  return { salt, hash: await scryptAsync(pw, salt) };
 }
-function checkPassword(pw: string, rec: { salt: Buffer; hash: Buffer }) {
-  const h = crypto.scryptSync(pw, rec.salt, 32);
-  return crypto.timingSafeEqual(h, rec.hash);
+async function checkPassword(pw: string, rec: { salt: Buffer; hash: Buffer }) {
+  return crypto.timingSafeEqual(await scryptAsync(pw, rec.salt), rec.hash);
+}
+
+/** Expand a (possibly compressed) IPv6 address into its eight hextets. */
+function expandV6(addr: string): string[] {
+  const [h, t] = addr.split('%')[0].split('::');
+  const head = h ? h.split(':') : [];
+  const tail = t === undefined ? [] : t ? t.split(':') : [];
+  const fill = t === undefined ? 0 : Math.max(0, 8 - head.length - tail.length);
+  return [...head, ...Array(fill).fill('0'), ...tail].map((x) => (parseInt(x || '0', 16) || 0).toString(16));
 }
 
 interface Member { clientId: string; name: string; session?: string }
@@ -157,7 +168,7 @@ async function startServer() {
   const socketGroup = new Map<string, string>();
 
   const connLimit = new Limiter(40, 60_000);          // new sockets per IP per minute
-  const joinFailLimit = new Limiter(12, 10 * 60_000); // wrong codes/passwords per IP per 10 min
+  const joinFailLimit = new Limiter(30, 10 * 60_000); // wrong codes/passwords per IP per 10 min (mobile networks share IPs)
   const inviteLimit = new Limiter(10, 60_000);
 
   const ipOf = (socket: Socket) => {
@@ -170,8 +181,9 @@ async function startServer() {
     return socket.handshake.address;
   };
   const groupOf = (ip: string) => {
-    const v4 = ip.replace(/^::ffff:/, '');
-    const key = v4.includes(':') ? v4.split(':').slice(0, 4).join(':') : v4;
+    const v4 = ip.replace(/^::ffff:/i, '');
+    // IPv6: the first four hextets (the /64) — expanded first, since "2001:db8::1" is shorthand
+    const key = v4.includes(':') ? expandV6(v4).slice(0, 4).join(':') : v4;
     // hashed so the group key never stores a raw IP
     return crypto.createHash('sha256').update('relay-nearby:' + key).digest('base64url').slice(0, 16);
   };
@@ -217,6 +229,16 @@ async function startServer() {
 
     let clientId = cleanClientId(socket.handshake.auth?.clientId);
 
+    // Room-changing events are cheap to send and some do real work (password hashing): cap them per socket.
+    let ctlCount = 0, ctlReset = Date.now() + 60_000;
+    const ctlAllowed = () => {
+      const now = Date.now();
+      if (now > ctlReset) { ctlCount = 0; ctlReset = now + 60_000; }
+      if (++ctlCount <= 60) return true;
+      socket.emit('room_error', { code: 'RATE_LIMIT', message: 'Too many requests. Slow down.' });
+      return false;
+    };
+
     const leaveRoom = (explicit: boolean) => {
       const code = socketRoom.get(socket.id);
       if (!code) return;
@@ -251,6 +273,7 @@ async function startServer() {
     };
 
     socket.on('create_room', (data: unknown) => {
+      if (!ctlAllowed()) return;
       const d = (typeof data === 'object' && data) ? data as any : { deviceName: data };
       const name = cleanName(d.deviceName);
       leaveRoom(true);
@@ -261,16 +284,20 @@ async function startServer() {
       socket.emit('room_created', { roomCode: code });
     });
 
-    socket.on('set_room_password', (data: unknown) => {
+    socket.on('set_room_password', async (data: unknown) => {
+      if (!ctlAllowed()) return;
       const code = socketRoom.get(socket.id);
       const room = code ? rooms.get(code) : undefined;
       if (!room || room.hostId !== socket.id) return;
       const pw = typeof (data as any)?.password === 'string' ? (data as any).password : '';
-      room.password = pw ? hashPassword(pw.slice(0, 128)) : undefined;
+      const next = pw ? await hashPassword(pw.slice(0, 128)) : undefined;
+      if (rooms.get(code!) !== room || room.hostId !== socket.id) return; // changed while hashing
+      room.password = next;
       socket.emit('room_password_set', { enabled: !!room.password });
     });
 
-    socket.on('join_room', (data: unknown) => {
+    socket.on('join_room', async (data: unknown) => {
+      if (!ctlAllowed()) return;
       const d = (typeof data === 'object' && data) ? data as any : { code: data };
       const code = normalizeCode(d.code);
       const name = cleanName(d.deviceName);
@@ -294,11 +321,15 @@ async function startServer() {
           socket.emit('room_error', { code: 'PASSWORD_REQUIRED', message: 'This room is password protected.' });
           return;
         }
-        if (!checkPassword(pw.slice(0, 128), room.password)) {
+        const ok = await checkPassword(pw.slice(0, 128), room.password).catch(() => false);
+        if (!ok) {
           joinFailLimit.hit(ip);
           socket.emit('room_error', { code: 'BAD_PASSWORD', message: 'Wrong password.' });
           return;
         }
+        // The room may have closed, or this socket gone, while the password was being checked.
+        if (!socket.connected) return;
+        if (rooms.get(code) !== room) { socket.emit('room_error', { code: 'NOT_FOUND', message: 'Invalid room code.' }); return; }
       }
       if (room.members.size >= 10 && !isRejoin) {
         socket.emit('room_error', { code: 'FULL', message: 'Room is full (max 10 devices).' });
@@ -333,7 +364,7 @@ async function startServer() {
       socketGroup.set(socket.id, group);
       if (!nearby.has(group)) nearby.set(group, new Map());
       const members = nearby.get(group)!;
-      if (members.size >= 50) return;
+      if (members.size >= 50) { socketGroup.delete(socket.id); return; }
       members.set(socket.id, { name: cleanName(d.name), kind: ['phone', 'tablet', 'laptop', 'desktop'].includes(d.kind) ? d.kind : 'desktop' });
       broadcastNearby(group);
     });
@@ -376,7 +407,8 @@ async function startServer() {
   }
 
   const shutdown = () => {
-    httpServer.close(() => process.exit(0));
+    // io.close() also closes the HTTP server, and ends open sockets so a deploy isn't held up for 10 s.
+    io.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 10_000).unref();
   };
   process.on('SIGTERM', shutdown);

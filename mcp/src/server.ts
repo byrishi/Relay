@@ -74,7 +74,7 @@ export async function buildServer(opts: BuildOptions = {}) {
   }, async ({ files }) => {
     const size = (files || []).reduce((a, f) => a + new TextEncoder().encode(f.content).byteLength, 0);
     if (size > MAX_INLINE_BYTES) {
-      return { isError: true, content: [{ type: 'text', text: `Too much inline content (${fmtBytes(size)}). Keep files passed to open_relay under ${fmtBytes(MAX_INLINE_BYTES)} in total; for larger files use send_files with a path on this computer.` }] };
+      return { isError: true, content: [{ type: 'text', text: `Too much inline content (${fmtBytes(size)}). Keep files passed to open_relay under ${fmtBytes(MAX_INLINE_BYTES)} in total. For anything larger, tell the user to add the files from their own device with the Add files button in the Relay panel.` }] };
     }
     const offered = files?.length ? ` It is offering ${files.length} file${files.length > 1 ? 's' : ''} (${files.map((f) => f.name).join(', ')}) to the phone.` : '';
     return {

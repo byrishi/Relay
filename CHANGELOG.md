@@ -4,6 +4,15 @@ All notable changes to Relay are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- Signaling: password checks and password changes no longer block the server while they run, and `create_room`, `join_room` and `set_room_password` are limited per connection.
+- Signaling: "nearby devices" now groups IPv6 devices on the same network correctly (compressed addresses such as `2001:db8::1` were split at the wrong place), and a full group no longer leaves a half-registered device behind.
+- Signaling: a device that disconnects while its password is being checked can no longer end up in the room, and the wrong-code limit allows more attempts so a shared mobile-network address isn't locked out by a few typos.
+- Server: shutting down closes open connections, so a deploy no longer waits ten seconds and exits with an error.
+- In-chat app: transfer rows update in place, so Cancel, Save and Add to chat respond reliably while a transfer is running.
+- In-chat app: the error shown for oversized inline files no longer points to a tool the hosted connector doesn't have.
+
 ### Added
 
 - `mcp/` in-chat app: `open_relay` opens Relay inside the chat in MCP Apps hosts (Claude, ChatGPT, VS Code). Files move both ways between the chat and a phone; `relay-mcp-http` serves it as a hosted connector.
