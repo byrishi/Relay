@@ -5,6 +5,7 @@ import {
   loadIceServers, discardPartial,
 } from '../lib/webrtc';
 import { Sink, browserSink, dirSink, pickDiskSink, pickDirectory } from '../lib/sinks';
+import { NearbyProbe } from '../lib/nearbyProbe';
 
 const vals = <T,>(o: Record<string, T>): T[] => Object.values(o) as T[];
 const ents = <T,>(o: Record<string, T>): [string, T][] => Object.entries(o) as [string, T][];
@@ -19,6 +20,13 @@ function storageSet(store: Storage, key: string, v: string) { try { store.setIte
 function getClientId() {
   let id = storageGet(sessionStorage, 'relay-client-id');
   if (!id) { id = rid().replace(/[^A-Za-z0-9_-]/g, ''); storageSet(sessionStorage, 'relay-client-id', id); }
+  return id;
+}
+
+/** Stable per browser (all its tabs): lets Relay tell "my other tab" from "another device". */
+function getDeviceId() {
+  let id = storageGet(localStorage, 'relay-device-id');
+  if (!id) { id = rid().replace(/[^A-Za-z0-9_-]/g, ''); storageSet(localStorage, 'relay-device-id', id); }
   return id;
 }
 
@@ -133,6 +141,7 @@ export function useRelay() {
   const clientId = useMemo(getClientId, []);
   const pageSession = useMemo(() => rid().slice(0, 12), []);
   const deviceName = useMemo(getDeviceName, []);
+  const deviceId = useMemo(getDeviceId, []);
   const backend = (import.meta as any).env?.VITE_BACKEND_URL || '';
 
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -147,6 +156,8 @@ export function useRelay() {
   const [offers, setOffers] = useState<PendingOffer[]>([]);
   const [messages, setMessages] = useState<TextMessage[]>([]);
   const [nearbyDevices, setNearbyDevices] = useState<NearbyDevice[]>([]);
+  const nearbyRaw = useRef<NearbyDevice[]>([]);
+  const nearbyProbe = useRef<NearbyProbe | null>(null);
   const [nearbyInvite, setNearbyInvite] = useState<{ from: string; name: string; roomCode: string } | null>(null);
   const [clipboardSync, setClipboardSync] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>(() => {
@@ -437,7 +448,7 @@ export function useRelay() {
 
     s.on('connect', () => {
       if (roomRef.current) join(roomRef.current);
-      if (appRef.current !== 'CONNECTED') s.emit('nearby_register', { name: deviceName, kind: deviceKind() });
+      if (appRef.current !== 'CONNECTED') s.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
     });
 
     s.on('room_created', ({ roomCode }) => {
@@ -514,7 +525,21 @@ export function useRelay() {
     });
 
     s.on('room_password_set', ({ enabled }) => setPasswordEnabled(!!enabled));
-    s.on('nearby_list', (list: NearbyDevice[]) => setNearbyDevices(Array.isArray(list) ? list : []));
+    // A device is listed only once a direct test connection to it has succeeded (see lib/nearbyProbe).
+    const probe = new NearbyProbe(
+      (to, data) => s.emit('nearby_probe', { to, data }),
+      () => s.id,
+      () => setNearbyDevices(nearbyRaw.current.filter((d) => probe.verified.has(d.id))),
+    );
+    nearbyProbe.current = probe;
+    const setNearby = (list: NearbyDevice[]) => {
+      nearbyRaw.current = list;
+      probe.sync(list.map((d) => d.id));
+      setNearbyDevices(list.filter((d) => probe.verified.has(d.id)));
+    };
+    s.on('nearby_list', (list: NearbyDevice[]) => setNearby(Array.isArray(list) ? list : []));
+    s.on('nearby_probe', ({ from, data }: { from: string; data: unknown }) => { void probe.handle(from, data); });
+    s.on('disconnect', () => setNearby([]));
     s.on('nearby_invited', (inv) => setNearbyInvite(inv));
     s.on('nearby_declined', () => flash('The other device declined.'));
 
@@ -524,16 +549,20 @@ export function useRelay() {
       if (s.connected) tryJoin(); else s.once('connect', tryJoin);
     }
 
-    return () => { s.removeAllListeners(); s.close(); };
+    return () => { probe.destroy(); nearbyProbe.current = null; s.removeAllListeners(); s.close(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // nearby discovery only while not connected
   useEffect(() => {
     if (!socket) return;
-    if (appState === 'CONNECTED') socket.emit('nearby_unregister');
-    else socket.emit('nearby_register', { name: deviceName, kind: deviceKind() });
-  }, [socket, appState, deviceName]);
+    if (appState === 'CONNECTED') {
+      socket.emit('nearby_unregister');
+      nearbyRaw.current = [];
+      nearbyProbe.current?.sync([]);
+      setNearbyDevices([]);
+    } else socket.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
+  }, [socket, appState, deviceName, deviceId]);
 
   // fall back to the lobby when every link is gone
   useEffect(() => {

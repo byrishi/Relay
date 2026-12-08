@@ -164,7 +164,7 @@ async function startServer() {
   const socketRoom = new Map<string, string>();
 
   // nearby discovery: devices behind the same public network (same IPv4 / IPv6 /64)
-  const nearby = new Map<string, Map<string, { name: string; kind: string }>>(); // group -> socketId -> info
+  const nearby = new Map<string, Map<string, { name: string; kind: string; deviceId?: string }>>(); // group -> socketId -> info
   const socketGroup = new Map<string, string>();
 
   const connLimit = new Limiter(40, 60_000);          // new sockets per IP per minute
@@ -204,8 +204,14 @@ async function startServer() {
   const broadcastNearby = (group: string) => {
     const members = nearby.get(group);
     if (!members) return;
-    for (const sid of members.keys()) {
-      const list = [...members].filter(([id]) => id !== sid).map(([id, m]) => ({ id, name: m.name, kind: m.kind }));
+    // One entry per device: a reconnect or a second tab of the same browser must not show up as another device,
+    // and a device never sees itself. (deviceId is stable per browser; clientId is per tab.)
+    const latest = new Map<string, string>();
+    for (const [id, m] of members) if (m.deviceId) latest.set(m.deviceId, id);
+    for (const [sid, me] of members) {
+      const list = [...members]
+        .filter(([id, m]) => id !== sid && !(me.deviceId && m.deviceId === me.deviceId) && (!m.deviceId || latest.get(m.deviceId) === id))
+        .map(([id, m]) => ({ id, name: m.name, kind: m.kind }));
       io.to(sid).emit('nearby_list', list);
     }
   };
@@ -365,10 +371,22 @@ async function startServer() {
       if (!nearby.has(group)) nearby.set(group, new Map());
       const members = nearby.get(group)!;
       if (members.size >= 50) { socketGroup.delete(socket.id); return; }
-      members.set(socket.id, { name: cleanName(d.name), kind: ['phone', 'tablet', 'laptop', 'desktop'].includes(d.kind) ? d.kind : 'desktop' });
+      members.set(socket.id, { name: cleanName(d.name), kind: ['phone', 'tablet', 'laptop', 'desktop'].includes(d.kind) ? d.kind : 'desktop', deviceId: cleanClientId(d.deviceId) || clientId });
       broadcastNearby(group);
     });
     socket.on('nearby_unregister', () => leaveNearby(socket));
+    // Signaling for the "is this device really on my network?" test. Relayed only inside a nearby group.
+    let probeCount = 0, probeReset = 0;
+    socket.on('nearby_probe', (data: unknown) => {
+      const d = (data && typeof data === 'object') ? data as any : {};
+      const group = socketGroup.get(socket.id);
+      if (!group || typeof d.to !== 'string' || socketGroup.get(d.to) !== group || d.data == null) return;
+      const now = Date.now();
+      if (now > probeReset) { probeCount = 0; probeReset = now + 60_000; }
+      if (++probeCount > 600) return;
+      if (JSON.stringify(d.data).length > 8192) return;
+      io.to(d.to).emit('nearby_probe', { from: socket.id, data: d.data });
+    });
     socket.on('nearby_invite', (data: unknown) => {
       const d = (data && typeof data === 'object') ? data as any : {};
       const group = socketGroup.get(socket.id);

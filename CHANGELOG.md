@@ -6,6 +6,7 @@ All notable changes to Relay are listed here. The format follows [Keep a Changel
 
 ### Fixed
 
+- Nearby devices: a device is now listed only after a direct test connection to it succeeds, which is only possible on the same local network. Before, anything behind the same public internet address was listed, so on mobile data and shared networks strangers' devices appeared. The list also no longer shows your own other tab, and a device that has left is dropped straight away.
 - Signaling: password checks and password changes no longer block the server while they run, and `create_room`, `join_room` and `set_room_password` are limited per connection.
 - Signaling: "nearby devices" now groups IPv6 devices on the same network correctly (compressed addresses such as `2001:db8::1` were split at the wrong place), and a full group no longer leaves a half-registered device behind.
 - Signaling: a device that disconnects while its password is being checked can no longer end up in the room, and the wrong-code limit allows more attempts so a shared mobile-network address isn't locked out by a few typos.
