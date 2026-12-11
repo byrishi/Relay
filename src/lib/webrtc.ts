@@ -78,6 +78,25 @@ const TICK_MS = 250;
 const RECONNECT_GRACE_MS = 12000;
 /** How long a new connection may take to open before it is torn down and retried. */
 const OPEN_TIMEOUT_MS = 15000;
+/**
+ * A link that is going to open usually does so within a second or two. One that stalls (a local-network
+ * name that failed to resolve, say) is cheaper to restart early than to wait out. Later attempts get
+ * longer, so a slow but working connection is never cut off forever.
+ */
+export const openTimeoutFor = (attempt: number) => [6000, 9000, OPEN_TIMEOUT_MS][Math.min(Math.max(attempt, 0), 2)];
+
+/**
+ * File names come from the other device, so they are untrusted: drop control characters and the
+ * invisible direction/zero-width characters that make "invoice\u202Efdp.exe" display as "invoiceexe.pdf".
+ */
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+export const cleanFileName = (n: unknown): string => String(n ?? '').replace(HIDDEN, '').replace(/[\\/]+/g, '_').trim().slice(0, 255) || 'file';
+export const cleanFilePath = (p: unknown): string | undefined => {
+  if (typeof p !== 'string') return undefined;
+  const parts = p.split(/[\\/]+/).map((x) => x.replace(HIDDEN, '').trim()).filter((x) => x && x !== '.' && x !== '..');
+  return parts.length ? parts.join('/').slice(0, 1024) : undefined;
+};
 
 // ── ICE servers: public STUN + TURN (short-lived creds from /api/turn, or static env) ──
 let turnCache: { servers: RTCIceServer[]; at: number } | null = null;
@@ -169,6 +188,8 @@ export class WebRTCManager {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
   public isInitiator = false;
+  /** How long a new connection may take to open before it is torn down and retried. */
+  public openTimeoutMs = OPEN_TIMEOUT_MS;
   /** Random id for this connection instance; lets the other side detect a fresh peer. */
   public readonly session = Math.random().toString(36).slice(2, 12);
   public remoteSession?: string;
@@ -209,7 +230,7 @@ export class WebRTCManager {
     this.pc = pc;
     // A first connection that never opens (e.g. ICE connects but the encrypted channel stalls)
     // would otherwise wait forever. Give up so the initiator can start over with a fresh link.
-    this.openTimer = setTimeout(() => { this.openTimer = null; if (!this.open) this.teardown('failed'); }, OPEN_TIMEOUT_MS);
+    this.openTimer = setTimeout(() => { this.openTimer = null; if (!this.open) this.teardown('failed'); }, this.openTimeoutMs);
 
     pc.onicecandidate = (e) => {
       if (e.candidate) this.onSignal?.({ type: 'candidate', candidate: e.candidate.toJSON(), session: this.session });
@@ -349,7 +370,10 @@ export class WebRTCManager {
     this.dc = ch;
     ch.binaryType = 'arraybuffer';
     ch.bufferedAmountLowThreshold = BUFFER_LOW;
-    ch.onopen = () => {
+    let opened = false;
+    const onOpen = () => {
+      if (opened) return;
+      opened = true;
       this.open = true;
       this.onConnect?.();
       this.detectRoute();
@@ -360,6 +384,8 @@ export class WebRTCManager {
         if (t && (t.status === 'offered' || t.status === 'interrupted')) { t.status = 'offered'; this.sendOffer(t); }
       }
     };
+    ch.onopen = onOpen;
+    if (ch.readyState === 'open') onOpen(); // a channel that is already open never fires 'open' again
     ch.onclose = () => this.teardown('failed');
     ch.onerror = () => { /* followed by close */ };
     ch.onbufferedamountlow = () => {
@@ -558,12 +584,12 @@ export class WebRTCManager {
   private rxOffer(id: string, m: any) {
     if (!id) return;
     const meta: FileMeta = {
-      name: String(m.name || 'file').slice(0, 255),
+      name: cleanFileName(m.name),
       size: Math.max(0, Number(m.size) || 0),
       mime: String(m.mime || '').slice(0, 100),
-      path: typeof m.path === 'string' ? m.path.slice(0, 1024) : undefined,
+      path: cleanFilePath(m.path),
       group: m.group && typeof m.group === 'object' ? {
-        id: String(m.group.id).slice(0, 80), name: String(m.group.name || 'Folder').slice(0, 255),
+        id: String(m.group.id).slice(0, 80), name: cleanFileName(m.group.name || 'Folder'),
         count: Number(m.group.count) || 0, size: Number(m.group.size) || 0,
       } : undefined,
     };

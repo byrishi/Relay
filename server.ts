@@ -153,8 +153,8 @@ async function startServer() {
 
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
-    pingTimeout: 30_000,
-    pingInterval: 20_000,
+    pingTimeout: 12_000,
+    pingInterval: 10_000,
     maxHttpBufferSize: 256 * 1024,
     cors: { origin: backendOrigins.length ? backendOrigins : (isProd ? false : '*'), methods: ['GET', 'POST'] },
   });
@@ -167,7 +167,7 @@ async function startServer() {
   const nearby = new Map<string, Map<string, { name: string; kind: string; deviceId?: string }>>(); // group -> socketId -> info
   const socketGroup = new Map<string, string>();
 
-  const connLimit = new Limiter(40, 60_000);          // new sockets per IP per minute
+  const connLimit = new Limiter(240, 60_000);         // new sockets per IP per minute (offices, schools and mobile carriers share one IP)
   const joinFailLimit = new Limiter(30, 10 * 60_000); // wrong codes/passwords per IP per 10 min (mobile networks share IPs)
   const inviteLimit = new Limiter(10, 60_000);
 
@@ -271,6 +271,8 @@ async function startServer() {
           if (room.hostId === sid) room.hostId = socket.id;
         }
       }
+      // A host that dropped and came back to an empty room is the host again.
+      if (!room.members.has(room.hostId)) room.hostId = socket.id;
       room.members.set(socket.id, { clientId, name, session });
       room.emptySince = undefined;
       room.away?.delete(clientId);

@@ -2,10 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
   WebRTCManager, TransferUpdate, TransferStatus, RouteInfo, IncomingOffer, FileMeta, GroupInfo,
-  loadIceServers, STUN_SERVERS, discardPartial,
+  loadIceServers, STUN_SERVERS, openTimeoutFor, discardPartial,
 } from '../lib/webrtc';
 import { Sink, browserSink, dirSink, pickDiskSink, pickDirectory } from '../lib/sinks';
 import { NearbyProbe } from '../lib/nearbyProbe';
+
+const ROOM_KEY = 'relay-room';
+/** The ?code= the page was opened with (read once, at load, so a dev double-mount can't lose it). */
+const BOOT_CODE = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('code') : null;
+/** The room this tab was in, so a reload or a discarded background tab can rejoin it. */
+const readSavedRoom = (): string => {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(ROOM_KEY) || 'null');
+    return v && typeof v.code === 'string' && Date.now() - v.ts < 15 * 60_000 ? v.code : '';
+  } catch { return ''; }
+};
+const saveRoom = (code: string) => { try { sessionStorage.setItem(ROOM_KEY, JSON.stringify({ code, ts: Date.now() })); } catch { /* private mode */ } };
+const forgetRoom = () => { try { sessionStorage.removeItem(ROOM_KEY); } catch { /* private mode */ } };
 
 const vals = <T,>(o: Record<string, T>): T[] => Object.values(o) as T[];
 const ents = <T,>(o: Record<string, T>): [string, T][] => Object.entries(o) as [string, T][];
@@ -172,6 +185,10 @@ export function useRelay() {
   const roomRef = useRef(roomCode); roomRef.current = roomCode;
   const appRef = useRef(appState); appRef.current = appState;
   const passwordRef = useRef('');
+  /** The code of the room we are trying to join, so a password prompt can retry it. */
+  const pendingCode = useRef('');
+  const attempts = useRef<Record<string, number>>({});
+  const autoRejoin = useRef(false);
   const iceRef = useRef<RTCIceServer[]>(STUN_SERVERS);
   const peerProgress = useRef<Record<string, Record<string, TransferUpdate>>>({});
   const outgoingFiles = useRef<Record<string, OutgoingFile>>({});
@@ -363,6 +380,8 @@ export function useRelay() {
     const old = managers.current[peerCid];
     if (old) { old.onDisconnect = undefined; old.drop(); }
     const m = new WebRTCManager(iceRef.current);
+    m.openTimeoutMs = openTimeoutFor(attempts.current[peerCid] || 0);
+    attempts.current[peerCid] = (attempts.current[peerCid] || 0) + 1;
     managers.current[peerCid] = m;
     clearTimeout(reconnectTimers.current[peerCid]);
 
@@ -371,6 +390,7 @@ export function useRelay() {
       if (to) socketRef.current?.emit('signal', { to, signal });
     };
     m.onConnect = async () => {
+      attempts.current[peerCid] = 0;
       updatePeer(peerCid, { connected: true });
       setAppState('CONNECTED');
       const safety = await m.safetyNumber();
@@ -439,20 +459,21 @@ export function useRelay() {
     setSocket(s);
 
     const params = new URLSearchParams(window.location.search);
-    const codeParam = params.get('code');
-    if (codeParam) {
+    const codeParam = BOOT_CODE || params.get('code');
+    const savedRoom = codeParam ? '' : readSavedRoom();
+    if (params.get('code')) {
       window.history.replaceState({}, document.title, window.location.pathname + (params.get('share') ? '?share=1' : ''));
     }
 
-    const join = (code: string) => s.emit('join_room', { code, deviceName, password: passwordRef.current || undefined, session: pageSession });
+    const join = (code: string) => { pendingCode.current = code; s.emit('join_room', { code, deviceName, password: passwordRef.current || undefined, session: pageSession }); };
 
     s.on('connect', () => {
       if (roomRef.current) join(roomRef.current);
-      if (appRef.current !== 'CONNECTED') s.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
+      if (appRef.current !== 'CONNECTED' && !Object.keys(peersRef.current).length && !BOOT_CODE) s.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
     });
 
     s.on('room_created', ({ roomCode }) => {
-      setRoomCode(roomCode); roomRef.current = roomCode;
+      setRoomCode(roomCode); roomRef.current = roomCode; saveRoom(roomCode);
       setIsHost(true);
       setAppState('LOBBY');
       if (pendingInvite.current) {
@@ -463,7 +484,8 @@ export function useRelay() {
     });
 
     s.on('room_joined', ({ roomCode, peers: list, isHost: host }) => {
-      setRoomCode(roomCode); roomRef.current = roomCode;
+      setRoomCode(roomCode); roomRef.current = roomCode; saveRoom(roomCode);
+      autoRejoin.current = false; pendingCode.current = '';
       setIsHost(!!host);
       setNeedsPassword(false);
       setJoinError('');
@@ -520,6 +542,8 @@ export function useRelay() {
     s.on('room_error', ({ code, message }) => {
       if (code === 'PASSWORD_REQUIRED') { setNeedsPassword(true); setJoinError(''); return; }
       if (code === 'BAD_PASSWORD') { setNeedsPassword(true); setJoinError(message); return; }
+      forgetRoom();
+      if (autoRejoin.current) { autoRejoin.current = false; pendingCode.current = ''; if (appRef.current !== 'CONNECTED') { setAppState('LANDING'); setRoomCode(''); roomRef.current = ''; } return; } // the old room is gone: start fresh, quietly
       setJoinError(message);
       if (appRef.current !== 'CONNECTED') { setAppState('LANDING'); setRoomCode(''); roomRef.current = ''; }
     });
@@ -547,22 +571,30 @@ export function useRelay() {
       roomRef.current = '';
       const tryJoin = () => join(codeParam);
       if (s.connected) tryJoin(); else s.once('connect', tryJoin);
+    } else if (savedRoom) {
+      autoRejoin.current = true; roomRef.current = '';
+      const tryRejoin = () => join(savedRoom);
+      if (s.connected) tryRejoin(); else s.once('connect', tryRejoin);
     }
+    const onPageHide = () => { try { s.emit('nearby_unregister'); } catch { /* closing */ } };
+    window.addEventListener('pagehide', onPageHide);
 
-    return () => { probe.destroy(); nearbyProbe.current = null; s.removeAllListeners(); s.close(); };
+    return () => { window.removeEventListener('pagehide', onPageHide); probe.destroy(); nearbyProbe.current = null; s.removeAllListeners(); s.close(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // nearby discovery only while not connected
+  // ...and not while a device is already joining: probing opens extra connections that compete with the real one.
+  const hasPeers = Object.keys(peers).length > 0;
   useEffect(() => {
     if (!socket) return;
-    if (appState === 'CONNECTED') {
+    if (appState === 'CONNECTED' || hasPeers) {
       socket.emit('nearby_unregister');
       nearbyRaw.current = [];
       nearbyProbe.current?.sync([]);
       setNearbyDevices([]);
-    } else socket.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
-  }, [socket, appState, deviceName, deviceId]);
+    } else if (!BOOT_CODE || isHost) socket.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
+  }, [socket, appState, hasPeers, isHost, deviceName, deviceId]);
 
   // A device is in the room but no direct link has opened: tell the user instead of waiting silently.
   const [linkStalled, setLinkStalled] = useState(false);
@@ -576,8 +608,10 @@ export function useRelay() {
   // fall back to the lobby when every link is gone
   useEffect(() => {
     const anyConnected = vals(peers).some((p) => p.connected);
-    if (appState === 'CONNECTED' && !anyConnected && !Object.keys(peers).length) setAppState(roomCode ? 'LOBBY' : 'LANDING');
-  }, [peers, appState, roomCode]);
+    // Files received but not yet saved live in this view: don't pull it away when the sender leaves.
+    const keepsFiles = vals(transfers).some((t) => !t.isSending && t.status === 'completed' && !t.savedToDisk && (t.url || t.blob));
+    if (appState === 'CONNECTED' && !anyConnected && !Object.keys(peers).length && !keepsFiles) setAppState(roomCode ? 'LOBBY' : 'LANDING');
+  }, [peers, appState, roomCode, transfers]);
 
   // give up on interrupted transfers after 10 minutes
   useEffect(() => {
@@ -633,8 +667,10 @@ export function useRelay() {
   }, [deviceName, pageSession]);
 
   const joinRoom = useCallback((code: string, password?: string) => {
-    const clean = code.trim().toLowerCase().replace(/[\s_]+/g, '-');
+    // arriving by link or QR leaves the code box empty: retry the code we were already trying
+    const clean = (code || pendingCode.current).trim().toLowerCase().replace(/[\s_]+/g, '-');
     if (!clean) return;
+    pendingCode.current = clean;
     if (password !== undefined) passwordRef.current = password;
     setJoinError('');
     socketRef.current?.emit('join_room', { code: clean, deviceName, password: passwordRef.current || undefined, session: pageSession });
@@ -657,7 +693,8 @@ export function useRelay() {
     groupDecisions.current = {};
     setMessages([]);
     setPasswordEnabled(false);
-    passwordRef.current = '';
+    passwordRef.current = ''; pendingCode.current = ''; autoRejoin.current = false;
+    forgetRoom();
     setAppState('LANDING');
   }, []);
 

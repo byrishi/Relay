@@ -9,7 +9,7 @@
  * In Node, set globalThis.RTCPeerConnection (node-datachannel) before start().
  */
 import { io, type Socket } from 'socket.io-client';
-import { WebRTCManager, loadIceServers, type SignalData, type TransferUpdate, type RouteInfo } from '../../src/lib/webrtc';
+import { WebRTCManager, loadIceServers, openTimeoutFor, type SignalData, type TransferUpdate, type RouteInfo } from '../../src/lib/webrtc';
 
 import { PUBLIC_SERVER } from './util';
 export { PUBLIC_SERVER, fmtBytes } from './util';
@@ -247,14 +247,19 @@ export class RelayRoom {
     if (m) { m.onDisconnect = undefined; m.drop(); }
   }
 
+  private attempts = 0;
+
   private createManager(initiator: boolean) {
     this.dropManager();
     clearTimeout(this.reconnectTimer);
     const m = new WebRTCManager(this.ice);
+    m.openTimeoutMs = openTimeoutFor(this.attempts);
+    this.attempts++;
     this.manager = m;
 
     m.onSignal = (signal) => { if (this.peer) this.socket?.emit('signal', { to: this.peer.socketId, signal }); };
     m.onConnect = async () => {
+      this.attempts = 0;
       try { this.safety = (await m.safetyNumber()) || ''; } catch { this.safety = ''; } // needs a secure context
       this.set('connected');
       // Offer everything unfinished. Same ids, so interrupted transfers resume.

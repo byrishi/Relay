@@ -8,6 +8,15 @@ All notable changes to Relay are listed here. The format follows [Keep a Changel
 - The device that scans a QR code or opens a link no longer shows the host's "connect the other device" screen. It shows "Connecting…" instead.
 - A device that joins as soon as the page loads now gets STUN servers, not an empty list.
 - If two devices are in a room but no direct link opens within 12 seconds, both say so and suggest a likely cause.
+- Password-protected rooms can now be joined from a link or QR code (the Unlock button did nothing when the code arrived in the link).
+- Reloading or switching back to a discarded tab puts you back in your room instead of dropping you out.
+- The host of an empty room that reloads is the host again.
+- File names from the other device are cleaned: control characters, right-to-left overrides, zero-width characters and path tricks are removed before display or save.
+- A direct link that fails to open is retried with longer waits (6, 9, then 15 seconds) instead of giving up at the same point each time.
+- A data channel that is already open when it is attached now counts as connected.
+- Nearby probing pauses while a device is joining, and a device that arrives by link skips nearby discovery, so test connections don't compete with the real one.
+- Signaling: ghost devices drop out in about 22 seconds instead of 50 (ping 10 s, timeout 12 s), and the per-address new-connection limit is 240 a minute so shared networks aren't locked out.
+
 
 - Nearby devices: a device is now listed only after a direct test connection to it succeeds, which is only possible on the same local network. Before, anything behind the same public internet address was listed, so on mobile data and shared networks strangers' devices appeared. The list also no longer shows your own other tab, and a device that has left is dropped straight away.
 - Signaling: password checks and password changes no longer block the server while they run, and `create_room`, `join_room` and `set_room_password` are limited per connection.
