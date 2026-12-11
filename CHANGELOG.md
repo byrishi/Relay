@@ -5,6 +5,9 @@ All notable changes to Relay are listed here. The format follows [Keep a Changel
 ## [Unreleased]
 
 ### Fixed
+- The device that scans a QR code or opens a link no longer shows the host's "connect the other device" screen. It shows "Connecting…" instead.
+- A device that joins as soon as the page loads now gets STUN servers, not an empty list.
+- If two devices are in a room but no direct link opens within 12 seconds, both say so and suggest a likely cause.
 
 - Nearby devices: a device is now listed only after a direct test connection to it succeeds, which is only possible on the same local network. Before, anything behind the same public internet address was listed, so on mobile data and shared networks strangers' devices appeared. The list also no longer shows your own other tab, and a device that has left is dropped straight away.
 - Signaling: password checks and password changes no longer block the server while they run, and `create_room`, `join_room` and `set_room_password` are limited per connection.

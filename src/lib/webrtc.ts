@@ -81,11 +81,13 @@ const OPEN_TIMEOUT_MS = 15000;
 
 // ── ICE servers: public STUN + TURN (short-lived creds from /api/turn, or static env) ──
 let turnCache: { servers: RTCIceServer[]; at: number } | null = null;
+/** Available immediately, so a device that joins the instant the page loads still gets STUN. */
+export const STUN_SERVERS: RTCIceServer[] = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 export async function loadIceServers(backend?: string): Promise<RTCIceServer[]> {
-  const servers: RTCIceServer[] = [
-    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ];
+  const servers: RTCIceServer[] = [...STUN_SERVERS];
   const env = (import.meta as any).env || {};
   const staticTurn = String(env.VITE_TURN_URLS || '').split(',').map((s: string) => s.trim()).filter(Boolean);
   if (staticTurn.length) servers.push({ urls: staticTurn, username: env.VITE_TURN_USERNAME, credential: env.VITE_TURN_CREDENTIAL });

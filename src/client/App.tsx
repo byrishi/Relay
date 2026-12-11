@@ -51,9 +51,21 @@ function Lobby({ relay }: { relay: Relay }) {
   const [pw, setPw] = useState('');
   const link = `${window.location.origin}/?code=${relay.roomCode}`;
   const copy = () => { navigator.clipboard?.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 2000); };
+  const arriving = (Object.values(relay.peers) as Peer[]).find((p) => !p.connected);
+  if (!relay.isHost) {
+    return (
+      <section className="card" aria-labelledby="lobby-h">
+        <h2 id="lobby-h">{arriving ? 'Connecting…' : 'Joined'}</h2>
+        <p className="muted" role="status">{arriving ? `Opening a direct link to ${arriving.name || 'the other device'}.` : `You're in room ${relay.roomCode}. Waiting for the other device.`}</p>
+        {relay.linkStalled && arriving && <p role="alert">Can't open a direct link. The Wi-Fi may block devices from reaching each other (guest or office networks). Try mobile data or another network.</p>}
+        <div className="row"><button onClick={relay.leaveRoom}>Cancel</button></div>
+      </section>
+    );
+  }
   return (
     <section className="card" aria-labelledby="lobby-h">
-      <h2 id="lobby-h">Waiting for the other device</h2>
+      <h2 id="lobby-h">{arriving ? `${arriving.name || 'A device'} joined. Connecting…` : 'Waiting for the other device'}</h2>
+      {relay.linkStalled && arriving && <p role="alert">Can't open a direct link. The Wi-Fi may block devices from reaching each other (guest or office networks). Try mobile data or another network.</p>}
       <p className="muted">Open this link on the other device, or enter the code there. You approve it before anything is sent.</p>
       <p className="mono code" data-testid="room-code">{relay.roomCode || 'Creating…'}</p>
       <div className="row">

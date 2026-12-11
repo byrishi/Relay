@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
   WebRTCManager, TransferUpdate, TransferStatus, RouteInfo, IncomingOffer, FileMeta, GroupInfo,
-  loadIceServers, discardPartial,
+  loadIceServers, STUN_SERVERS, discardPartial,
 } from '../lib/webrtc';
 import { Sink, browserSink, dirSink, pickDiskSink, pickDirectory } from '../lib/sinks';
 import { NearbyProbe } from '../lib/nearbyProbe';
@@ -172,7 +172,7 @@ export function useRelay() {
   const roomRef = useRef(roomCode); roomRef.current = roomCode;
   const appRef = useRef(appState); appRef.current = appState;
   const passwordRef = useRef('');
-  const iceRef = useRef<RTCIceServer[]>([]);
+  const iceRef = useRef<RTCIceServer[]>(STUN_SERVERS);
   const peerProgress = useRef<Record<string, Record<string, TransferUpdate>>>({});
   const outgoingFiles = useRef<Record<string, OutgoingFile>>({});
   const groupDecisions = useRef<Record<string, { accept: boolean; dir?: any }>>({});
@@ -564,6 +564,15 @@ export function useRelay() {
     } else socket.emit('nearby_register', { name: deviceName, kind: deviceKind(), deviceId });
   }, [socket, appState, deviceName, deviceId]);
 
+  // A device is in the room but no direct link has opened: tell the user instead of waiting silently.
+  const [linkStalled, setLinkStalled] = useState(false);
+  const waitingOnLink = appState === 'LOBBY' && vals(peers).some((p) => !p.connected) && !vals(peers).some((p) => p.connected);
+  useEffect(() => {
+    if (!waitingOnLink) { setLinkStalled(false); return; }
+    const t = setTimeout(() => setLinkStalled(true), 12_000);
+    return () => clearTimeout(t);
+  }, [waitingOnLink]);
+
   // fall back to the lobby when every link is gone
   useEffect(() => {
     const anyConnected = vals(peers).some((p) => p.connected);
@@ -777,7 +786,7 @@ export function useRelay() {
   return {
     clientId, deviceName, socket, appState, roomCode, isHost, passwordEnabled, joinError, needsPassword,
     peers, transfers, offers, messages, nearbyDevices, nearbyInvite, clipboardSync, history, keepHistory, notice,
-    totalSpeed,
+    totalSpeed, linkStalled,
     createRoom, joinRoom, setRoomPassword, leaveRoom, approvePeer, sendFiles, sendText, manageTransfer,
     dismissTransfer, respondToOffer, acceptAllOffers, inviteNearby, answerNearbyInvite,
     setClipboardSync, clearHistory, setKeepHistory, setJoinError, flash,
