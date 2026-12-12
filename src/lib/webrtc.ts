@@ -303,6 +303,12 @@ export class WebRTCManager {
     this.makeOffer(true);
   }
 
+  /** The network just came back (or the app woke up): don't wait out the timers. */
+  public nudge() {
+    if (!this.pc || this.closed) return;
+    if (this.pc.connectionState === 'disconnected' || this.pc.connectionState === 'failed') { this.iceRestarts = 0; this.tryIceRestart(); }
+  }
+
   private startGrace() {
     if (this.graceTimer) return;
     this.graceTimer = setTimeout(() => {

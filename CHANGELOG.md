@@ -28,6 +28,9 @@ All notable changes to Relay are listed here. The format follows [Keep a Changel
 - In-chat app: the error shown for oversized inline files no longer points to a tool the hosted connector doesn't have.
 
 ### Added
+- `sendAgain` in the session hook re-sends a sent file or folder to the same devices; `sendFiles` takes a `to` list.
+- The hook exposes `rejoining`, so a client can hold off creating a room while a saved one is being rejoined.
+- A dropped connection reconnects at once when the network returns or the tab wakes.
 
 - `mcp/` in-chat app: `open_relay` opens Relay inside the chat in MCP Apps hosts (Claude, ChatGPT, VS Code). Files move both ways between the chat and a phone; `relay-mcp-http` serves it as a hosted connector.
 - `/api/turn` is readable cross-origin, so embedded clients (an MCP App frame has origin `null`) get TURN servers too.

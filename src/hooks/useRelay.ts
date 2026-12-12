@@ -191,6 +191,9 @@ export function useRelay() {
   const pendingCode = useRef('');
   const attempts = useRef<Record<string, number>>({});
   const autoRejoin = useRef(false);
+  // A saved room is being rejoined after a reload: don't start a new room until we know whether it still exists.
+  const [rejoining, setRejoining] = useState(() => !BOOT_CODE && !!readSavedRoom());
+  useEffect(() => { if (!rejoining) return; const t = setTimeout(() => setRejoining(false), 8000); return () => clearTimeout(t); }, [rejoining]);
   const iceRef = useRef<RTCIceServer[]>(STUN_SERVERS);
   const peerProgress = useRef<Record<string, Record<string, TransferUpdate>>>({});
   const outgoingFiles = useRef<Record<string, OutgoingFile>>({});
@@ -487,7 +490,7 @@ export function useRelay() {
 
     s.on('room_joined', ({ roomCode, peers: list, isHost: host }) => {
       setRoomCode(roomCode); roomRef.current = roomCode; saveRoom(roomCode);
-      autoRejoin.current = false; pendingCode.current = '';
+      autoRejoin.current = false; pendingCode.current = ''; setRejoining(false);
       setIsHost(!!host);
       setNeedsPassword(false);
       setJoinError('');
@@ -548,7 +551,7 @@ export function useRelay() {
       if (code === 'PASSWORD_REQUIRED') { setNeedsPassword(true); setJoinError(''); return; }
       if (code === 'BAD_PASSWORD') { setNeedsPassword(true); setJoinError(message); return; }
       forgetRoom();
-      if (autoRejoin.current) { autoRejoin.current = false; pendingCode.current = ''; if (appRef.current !== 'CONNECTED') { setAppState('LANDING'); setRoomCode(''); roomRef.current = ''; } return; } // the old room is gone: start fresh, quietly
+      if (autoRejoin.current) { autoRejoin.current = false; setRejoining(false); pendingCode.current = ''; if (appRef.current !== 'CONNECTED') { setAppState('LANDING'); setRoomCode(''); roomRef.current = ''; } return; } // the old room is gone: start fresh, quietly
       setJoinError(message);
       if (appRef.current !== 'CONNECTED') { setAppState('LANDING'); setRoomCode(''); roomRef.current = ''; }
     });
@@ -698,7 +701,7 @@ export function useRelay() {
     groupDecisions.current = {};
     setMessages([]);
     setPasswordEnabled(false);
-    passwordRef.current = ''; pendingCode.current = ''; autoRejoin.current = false;
+    passwordRef.current = ''; pendingCode.current = ''; autoRejoin.current = false; setRejoining(false);
     forgetRoom();
     setAppState('LANDING');
   }, []);
@@ -722,8 +725,8 @@ export function useRelay() {
   }, [updatePeer, routeOffer, resendTo, removePeer, flash]);
 
   /** Send files to every approved device. `paths` keeps folder structure. */
-  const sendFiles = useCallback((files: File[], opts: { paths?: string[]; groupName?: string } = {}) => {
-    const targets = vals(peersRef.current).filter((p) => p.approved).map((p) => p.clientId);
+  const sendFiles = useCallback((files: File[], opts: { paths?: string[]; groupName?: string; to?: string[] } = {}) => {
+    const targets = vals(peersRef.current).filter((p) => p.approved && (!opts.to || opts.to.includes(p.clientId))).map((p) => p.clientId);
     if (!targets.length) {
       flash(Object.keys(peersRef.current).length ? 'Approve the device first.' : 'No device connected yet.');
       return;
@@ -748,6 +751,35 @@ export function useRelay() {
       for (const cid of targets) managers.current[cid]?.sendFile(file, id, meta);
     });
   }, [flash]);
+
+  /** Send the same file(s) again to the devices they went to (or to whoever is here now if those left). */
+  const sendAgain = useCallback((tasks: TransferTask[]) => {
+    const items = tasks.filter((t) => t.isSending).map((t) => ({ t, of: outgoingFiles.current[t.id] })).filter((x) => x.of);
+    if (!items.length) { flash('That file is no longer available. Choose it again.'); return; }
+    const here = new Set(vals(peersRef.current).filter((p) => p.approved).map((p) => p.clientId));
+    const wanted = [...new Set(items.flatMap((x) => [...x.t.peerIds]))].filter((c) => here.has(c));
+    const group = items[0].t.group;
+    sendFiles(items.map((x) => x.of.file), { to: wanted.length ? wanted : undefined, ...(group ? { groupName: group.name, paths: items.map((x) => x.of.meta.path || x.of.file.name) } : {}) });
+  }, [sendFiles, flash]);
+
+  // Back online, or the tab is visible again: reconnect now instead of waiting for timers (a phone coming out of sleep, Wi-Fi returning).
+  useEffect(() => {
+    const nudge = () => {
+      const s = socketRef.current;
+      if (s && !s.connected) s.connect();
+      for (const cid of Object.keys(peersRef.current)) {
+        if (blocked.current.has(cid)) continue;
+        const m = managers.current[cid];
+        if (m) { m.nudge(); continue; }
+        if (roomRef.current && iAmInitiator(cid)) { clearTimeout(reconnectTimers.current[cid]); createManager(cid, true); }
+      }
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') nudge(); };
+    window.addEventListener('online', nudge);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { window.removeEventListener('online', nudge); document.removeEventListener('visibilitychange', onVisible); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createManager]);
 
   const sendText = useCallback((text: string) => {
     const t = text.trim();
@@ -828,9 +860,9 @@ export function useRelay() {
   return {
     clientId, deviceName, socket, appState, roomCode, isHost, passwordEnabled, joinError, needsPassword,
     peers, transfers, offers, messages, nearbyDevices, nearbyInvite, clipboardSync, history, keepHistory, notice,
-    totalSpeed, linkStalled,
+    totalSpeed, linkStalled, rejoining,
     createRoom, joinRoom, setRoomPassword, leaveRoom, approvePeer, sendFiles, sendText, manageTransfer,
-    dismissTransfer, respondToOffer, acceptAllOffers, inviteNearby, answerNearbyInvite,
+    dismissTransfer, sendAgain, respondToOffer, acceptAllOffers, inviteNearby, answerNearbyInvite,
     setClipboardSync, clearHistory, setKeepHistory, setJoinError, flash,
   };
 }
