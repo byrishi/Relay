@@ -85,6 +85,8 @@ export interface Peer {
   connected: boolean;
   /** undefined = waiting for your decision */
   approved?: boolean;
+  /** joined with no one else here, so it was let in without asking; the host can still block it */
+  auto?: boolean;
   route?: RouteInfo;
   safety?: string;
 }
@@ -504,13 +506,16 @@ export function useRelay() {
       if (!cid || cid === clientId) return;
       if (blocked.current.has(cid)) return;
       const known = peersRef.current[cid];
-      const approved = known?.approved ?? (invitedSockets.current.has(peerId) ? true : undefined);
+      // The first device to join through our own link or QR is let in without asking: that is what the link is for.
+      // Anyone after that still needs a decision.
+      const first = !known && !Object.keys(peersRef.current).some((k) => k !== cid);
+      const approved = known?.approved ?? (invitedSockets.current.has(peerId) || first ? true : undefined);
       if (known && session && known.session && known.session !== session) {
         // they reloaded: the old link is dead
         const m = managers.current[cid];
         if (m) { m.onDisconnect = undefined; delete managers.current[cid]; m.drop(); }
       }
-      const next: Peer = { ...(known || { clientId: cid, connected: false }), socketId: peerId, name: peerDeviceName, session, approved } as Peer;
+      const next: Peer = { ...(known || { clientId: cid, connected: false }), socketId: peerId, name: peerDeviceName, session, approved, ...(first && !invitedSockets.current.has(peerId) ? { auto: true } : {}) } as Peer;
       peersRef.current = { ...peersRef.current, [cid]: next };
       setPeers((prev) => ({ ...prev, [cid]: next }));
       ensureConnection(cid);

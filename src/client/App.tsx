@@ -66,7 +66,7 @@ function Lobby({ relay }: { relay: Relay }) {
     <section className="card" aria-labelledby="lobby-h">
       <h2 id="lobby-h">{arriving ? `${arriving.name || 'A device'} joined. Connecting…` : 'Waiting for the other device'}</h2>
       {relay.linkStalled && arriving && <p role="alert">Can't open a direct link. The Wi-Fi may block devices from reaching each other (guest or office networks). Try mobile data or another network.</p>}
-      <p className="muted">Open this link on the other device, or enter the code there. You approve it before anything is sent.</p>
+      <p className="muted">Open this link on the other device, or enter the code there. The first device that joins connects straight away; any further device needs your Allow.</p>
       <p className="mono code" data-testid="room-code">{relay.roomCode || 'Creating…'}</p>
       <div className="row">
         <button className="primary" onClick={copy} disabled={!relay.roomCode}>{copied ? 'Copied' : 'Copy link'}</button>

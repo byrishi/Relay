@@ -14,7 +14,7 @@ The hosted app at https://relay.rishishah.in is built on this core. Its interfac
 ## How it works
 
 1. One device creates a room and gets a readable code such as `satya-ganga-108`.
-2. The other device joins with the code or a link. The creator must approve it.
+2. The other device joins with the code or a link. The first device connects straight away; any further device needs the creator's Allow.
 3. The server relays only connection setup between the two. The browsers then open a WebRTC connection to each other, directly if they can and through a TURN relay if they must.
 4. Both screens show a safety number derived from both devices' certificate fingerprints. If the numbers match, nobody is in the middle.
 5. The receiver accepts each file before anything is written, and the file streams across, encrypted by the browsers (DTLS).

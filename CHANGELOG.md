@@ -5,6 +5,7 @@ All notable changes to Relay are listed here. The format follows [Keep a Changel
 ## [Unreleased]
 
 ### Fixed
+- The first device to join through your link or QR connects straight away, with no Allow click. The host sees a short "Not who you expected?" notice with a Block button. Any further device still needs an Allow.
 - The device that scans a QR code or opens a link no longer shows the host's "connect the other device" screen. It shows "Connecting…" instead.
 - A device that joins as soon as the page loads now gets STUN servers, not an empty list.
 - If two devices are in a room but no direct link opens within 12 seconds, both say so and suggest a likely cause.
